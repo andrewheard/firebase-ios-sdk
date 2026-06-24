@@ -142,7 +142,8 @@ public final class FirebaseAI: Sendable {
     return TemplateGenerativeModel(
       generativeAIService: GenerativeAIService(firebaseInfo: firebaseInfo,
                                                urlSession: GenAIURLSession.default),
-      apiConfig: apiConfig
+      apiConfig: apiConfig,
+      projectID: firebaseInfo.projectID
     )
   }
 
@@ -153,7 +154,8 @@ public final class FirebaseAI: Sendable {
     return TemplateImagenModel(
       generativeAIService: GenerativeAIService(firebaseInfo: firebaseInfo,
                                                urlSession: GenAIURLSession.default),
-      apiConfig: apiConfig
+      apiConfig: apiConfig,
+      projectID: firebaseInfo.projectID
     )
   }
 

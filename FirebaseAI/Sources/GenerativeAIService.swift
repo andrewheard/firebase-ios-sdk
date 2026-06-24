@@ -12,55 +12,64 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import FirebaseAppCheckInterop
-import FirebaseAuthInterop
-import FirebaseCore
 import Foundation
-import os.log
+
+@available(iOS 15.0, macOS 12.0, macCatalyst 15.0, tvOS 15.0, watchOS 8.0, *)
+protocol GenerativeAIServiceLogger: Sendable {
+  func didCreateRequest(_ request: URLRequest, body: Data?)
+  func didReceiveNonHTTPResponse(_ response: URLResponse)
+  func didReceiveResponseError(_ response: HTTPURLResponse, body: Data)
+  func didReceiveStreamResponseError(_ response: HTTPURLResponse, body: String)
+  func didReceiveStreamLine(_ line: String)
+  func didDecodeBackendError(_ error: BackendError)
+  func didFailToParseResponse(data: Data, error: Error)
+}
+
+@available(iOS 15.0, macOS 12.0, macCatalyst 15.0, tvOS 15.0, watchOS 8.0, *)
+struct NoopGenerativeAIServiceLogger: GenerativeAIServiceLogger {
+  func didCreateRequest(_ request: URLRequest, body: Data?) {}
+  func didReceiveNonHTTPResponse(_ response: URLResponse) {}
+  func didReceiveResponseError(_ response: HTTPURLResponse, body: Data) {}
+  func didReceiveStreamResponseError(_ response: HTTPURLResponse, body: String) {}
+  func didReceiveStreamLine(_ line: String) {}
+  func didDecodeBackendError(_ error: BackendError) {}
+  func didFailToParseResponse(data: Data, error: Error) {}
+}
 
 @available(iOS 15.0, macOS 12.0, macCatalyst 15.0, tvOS 15.0, watchOS 8.0, *)
 struct GenerativeAIService {
   /// The language of the SDK in the format `gl-<language>/<version>`.
   static let languageTag = "gl-swift/5"
 
-  /// The Firebase SDK version in the format `fire/<version>`.
-  static let firebaseVersionTag = "fire/\(FirebaseVersion())"
-
-  let firebaseInfo: FirebaseInfo
-
   private let urlSession: URLSession
+  private let unaryMiddlewares: [any UnaryRequestMiddleware]
+  private let streamingMiddlewares: [any StreamingRequestMiddleware]
+  private let logger: any GenerativeAIServiceLogger
 
-  init(firebaseInfo: FirebaseInfo, urlSession: URLSession) {
-    self.firebaseInfo = firebaseInfo
+  init(
+    urlSession: URLSession,
+    unaryMiddlewares: [any UnaryRequestMiddleware] = [],
+    streamingMiddlewares: [any StreamingRequestMiddleware] = [],
+    logger: any GenerativeAIServiceLogger = NoopGenerativeAIServiceLogger()
+  ) {
     self.urlSession = urlSession
+    self.unaryMiddlewares = unaryMiddlewares
+    self.streamingMiddlewares = streamingMiddlewares
+    self.logger = logger
   }
 
   func loadRequest<T: GenerativeAIRequest>(request: T) async throws -> T.Response {
-    let urlRequest = try await urlRequest(request: request)
+    let urlRequest = try urlRequest(request: request)
+    let body = try JSONEncoder().encode(request)
+    logger.didCreateRequest(urlRequest, body: body)
 
-    #if DEBUG
-      printCURLCommand(from: urlRequest)
-    #endif
-
-    let data: Data
-    let rawResponse: URLResponse
-    (data, rawResponse) = try await urlSession.data(for: urlRequest)
-
-    let response = try httpResponse(urlResponse: rawResponse)
+    let unaryResponse = try await loadUnaryRequest(urlRequest, body: body)
+    let response = unaryResponse.response
+    let data = unaryResponse.body
 
     // Verify the status code is 200
     guard response.statusCode == 200 else {
-      AILog.error(
-        code: .loadRequestResponseError,
-        "The server responded with an error: \(response)"
-      )
-      if let responseString = String(data: data, encoding: .utf8) {
-        AILog.error(
-          code: .loadRequestResponseErrorPayload,
-          "Response payload: \(responseString)"
-        )
-      }
-
+      logger.didReceiveResponseError(response, body: data)
       throw parseError(responseData: data)
     }
 
@@ -73,85 +82,76 @@ struct GenerativeAIService {
     return AsyncThrowingStream { continuation in
       Task {
         let urlRequest: URLRequest
+        let body: Data
         do {
-          urlRequest = try await self.urlRequest(request: request)
+          urlRequest = try self.urlRequest(request: request)
+          body = try JSONEncoder().encode(request)
         } catch {
           continuation.finish(throwing: error)
           return
         }
+        logger.didCreateRequest(urlRequest, body: body)
 
-        #if DEBUG
-          printCURLCommand(from: urlRequest)
-        #endif
-
-        let stream: URLSession.AsyncBytes
-        let rawResponse: URLResponse
+        let streamingResponse: StreamingResponse
         do {
-          (stream, rawResponse) = try await urlSession.bytes(for: urlRequest)
-        } catch {
-          continuation.finish(throwing: error)
-          return
-        }
-
-        // Verify the status code is 200
-        let response: HTTPURLResponse
-        do {
-          response = try httpResponse(urlResponse: rawResponse)
+          streamingResponse = try await loadStreamingRequest(urlRequest, body: body)
         } catch {
           continuation.finish(throwing: error)
           return
         }
 
         // Verify the status code is 200
+        let response = streamingResponse.response
+        let stream = streamingResponse.stream
         guard response.statusCode == 200 else {
-          AILog.error(
-            code: .loadRequestStreamResponseError,
-            "The server responded with an error: \(response)"
-          )
           var responseBody = ""
-          for try await line in stream.lines {
-            responseBody += line + "\n"
+          do {
+            for try await line in stream.lines {
+              responseBody += line + "\n"
+            }
+          } catch {
+            continuation.finish(throwing: error)
+            return
           }
 
-          AILog.error(
-            code: .loadRequestStreamResponseErrorPayload,
-            "Response payload: \(responseBody)"
-          )
+          logger.didReceiveStreamResponseError(response, body: responseBody)
           continuation.finish(throwing: parseError(responseBody: responseBody))
-
           return
         }
 
         // Received lines that are not server-sent events (SSE); these are not prefixed with "data:"
         var extraLines = ""
 
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        for try await line in stream.lines {
-          AILog.debug(code: .loadRequestStreamResponseLine, "Stream response: \(line)")
+        do {
+          for try await line in stream.lines {
+            logger.didReceiveStreamLine(line)
 
-          if line.hasPrefix("data:") {
-            // We can assume 5 characters since it's utf-8 encoded, removing `data:`.
-            let jsonText = String(line.dropFirst(5))
-            let data: Data
-            do {
-              data = try jsonData(jsonText: jsonText)
-            } catch {
-              continuation.finish(throwing: error)
-              return
-            }
+            if line.hasPrefix("data:") {
+              // We can assume 5 characters since it's utf-8 encoded, removing `data:`.
+              let jsonText = String(line.dropFirst(5))
+              let data: Data
+              do {
+                data = try jsonData(jsonText: jsonText)
+              } catch {
+                continuation.finish(throwing: error)
+                return
+              }
 
-            // Handle the content.
-            do {
-              let content = try parseResponse(T.Response.self, from: data)
-              continuation.yield(content)
-            } catch {
-              continuation.finish(throwing: error)
-              return
+              // Handle the content.
+              do {
+                let content = try parseResponse(T.Response.self, from: data)
+                continuation.yield(content)
+              } catch {
+                continuation.finish(throwing: error)
+                return
+              }
+            } else {
+              extraLines += line
             }
-          } else {
-            extraLines += line
           }
+        } catch {
+          continuation.finish(throwing: error)
+          return
         }
 
         if extraLines.count > 0 {
@@ -166,59 +166,59 @@ struct GenerativeAIService {
 
   // MARK: - Private Helpers
 
-  private func urlRequest<T: GenerativeAIRequest>(request: T) async throws -> URLRequest {
+  private func urlRequest<T: GenerativeAIRequest>(request: T) throws -> URLRequest {
     var urlRequest = try URLRequest(url: request.getURL())
     urlRequest.httpMethod = "POST"
-    #if DEBUG
-      let accessToken = ProcessInfo.processInfo.environment[Constants.gCloudAccessTokenEnvVarKey]
-    #else
-      let accessToken: String? = nil
-    #endif // DEBUG
-    if let accessToken {
-      urlRequest.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-    } else {
-      urlRequest.setValue(firebaseInfo.apiKey, forHTTPHeaderField: "x-goog-api-key")
-    }
-    if let bundleID = Bundle.main.bundleIdentifier {
-      urlRequest.setValue(bundleID, forHTTPHeaderField: "x-ios-bundle-identifier")
-    }
-    urlRequest.setValue(
-      "\(GenerativeAIService.languageTag) \(GenerativeAIService.firebaseVersionTag)",
-      forHTTPHeaderField: "x-goog-api-client"
-    )
     urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-
-    if let appCheck = firebaseInfo.appCheck {
-      let tokenResult = try await appCheck.fetchAppCheckToken(
-        limitedUse: firebaseInfo.useLimitedUseAppCheckTokens,
-        domain: "GenerativeAIService"
-      )
-      urlRequest.setValue(tokenResult.token, forHTTPHeaderField: "X-Firebase-AppCheck")
-      if let error = tokenResult.error {
-        AILog.error(
-          code: .appCheckTokenFetchFailed,
-          "Failed to fetch AppCheck token. Error: \(error)"
-        )
-      }
-    }
-
-    if let auth = firebaseInfo.auth, let authToken = try await auth.getToken(forcingRefresh: false),
-       accessToken == nil {
-      urlRequest.setValue("Firebase \(authToken)", forHTTPHeaderField: "Authorization")
-    }
-
-    if firebaseInfo.app.isDataCollectionDefaultEnabled {
-      urlRequest.setValue(firebaseInfo.firebaseAppID, forHTTPHeaderField: "X-Firebase-AppId")
-      if let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
-        urlRequest.setValue(appVersion, forHTTPHeaderField: "X-Firebase-AppVersion")
-      }
-    }
-
-    let encoder = JSONEncoder()
-    urlRequest.httpBody = try encoder.encode(request)
     urlRequest.timeoutInterval = request.options.timeout
-
     return urlRequest
+  }
+
+  private func loadUnaryRequest(_ request: URLRequest, body: Data?) async throws -> UnaryResponse {
+    var next: @Sendable (URLRequest, Data?) async throws -> UnaryResponse = { request, body in
+      var request = request
+      request.httpBody = body
+      let data: Data
+      let rawResponse: URLResponse
+      (data, rawResponse) = try await urlSession.data(for: request)
+      return UnaryResponse(
+        response: try httpResponse(urlResponse: rawResponse),
+        body: data
+      )
+    }
+
+    for middleware in unaryMiddlewares.reversed() {
+      let downstream = next
+      next = { request, body in
+        return try await middleware.intercept(request, body: body, next: downstream)
+      }
+    }
+
+    return try await next(request, body)
+  }
+
+  private func loadStreamingRequest(_ request: URLRequest, body: Data?) async throws
+    -> StreamingResponse {
+    var next: @Sendable (URLRequest, Data?) async throws -> StreamingResponse = { request, body in
+      var request = request
+      request.httpBody = body
+      let stream: URLSession.AsyncBytes
+      let rawResponse: URLResponse
+      (stream, rawResponse) = try await urlSession.bytes(for: request)
+      return StreamingResponse(
+        response: try httpResponse(urlResponse: rawResponse),
+        stream: stream
+      )
+    }
+
+    for middleware in streamingMiddlewares.reversed() {
+      let downstream = next
+      next = { request, body in
+        return try await middleware.intercept(request, body: body, next: downstream)
+      }
+    }
+
+    return try await next(request, body)
   }
 
   private func httpResponse(urlResponse: URLResponse) throws -> HTTPURLResponse {
@@ -226,10 +226,7 @@ struct GenerativeAIService {
     // response objects you get back from the URLSession, NSURLConnection, or NSURLDownload class
     // are instances of the HTTPURLResponse class."
     guard let response = urlResponse as? HTTPURLResponse else {
-      AILog.error(
-        code: .generativeAIServiceNonHTTPResponse,
-        "Response wasn't an HTTP response, internal error \(urlResponse)"
-      )
+      logger.didReceiveNonHTTPResponse(urlResponse)
       throw URLError(
         .badServerResponse,
         userInfo: [NSLocalizedDescriptionKey: "Response was not an HTTP response."]
@@ -261,7 +258,7 @@ struct GenerativeAIService {
   private func parseError(responseData: Data) -> Error {
     do {
       let rpcError = try JSONDecoder().decode(BackendError.self, from: responseData)
-      logRPCError(rpcError)
+      logger.didDecodeBackendError(rpcError)
       return rpcError
     } catch {
       // TODO: Return an error about an unrecognized error payload with the response body
@@ -269,68 +266,12 @@ struct GenerativeAIService {
     }
   }
 
-  // Log specific RPC errors that cannot be mitigated or handled by user code.
-  // These errors do not produce specific GenerateContentError or CountTokensError cases.
-  private func logRPCError(_ error: BackendError) {
-    let projectID = firebaseInfo.projectID
-    if error.isVertexAIInFirebaseServiceDisabledError() {
-      AILog.error(code: .vertexAIInFirebaseAPIDisabled, """
-      The Firebase AI SDK requires the Firebase AI API \
-      (`firebasevertexai.googleapis.com`) to be enabled in your Firebase project. Enable this API \
-      by visiting the Firebase Console at
-      https://console.firebase.google.com/project/\(projectID)/genai/ and clicking "Get started". \
-      If you enabled this API recently, wait a few minutes for the action to propagate to our \
-      systems and then retry.
-      """)
-    }
-  }
-
   private func parseResponse<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
     do {
       return try JSONDecoder().decode(type, from: data)
     } catch {
-      if let json = String(data: data, encoding: .utf8) {
-        AILog.error(code: .loadRequestParseResponseFailedJSON, "JSON response: \(json)")
-      }
-      AILog.error(
-        code: .loadRequestParseResponseFailedJSONError,
-        "Error decoding server JSON: \(error)"
-      )
+      logger.didFailToParseResponse(data: data, error: error)
       throw error
     }
   }
-
-  #if DEBUG
-    private func cURLCommand(from request: URLRequest) -> String {
-      var returnValue = "curl "
-      if let allHeaders = request.allHTTPHeaderFields {
-        for (key, value) in allHeaders {
-          returnValue += "-H '\(key): \(value)' "
-        }
-      }
-
-      guard let url = request.url else { return "" }
-      returnValue += "'\(url.absoluteString)' "
-
-      guard let body = request.httpBody,
-            let jsonStr = String(bytes: body, encoding: .utf8) else { return "" }
-      let escapedJSON = jsonStr.replacingOccurrences(of: "'", with: "'\\''")
-      returnValue += "-d '\(escapedJSON)'"
-
-      return returnValue
-    }
-
-    private func printCURLCommand(from request: URLRequest) {
-      guard AILog.additionalLoggingEnabled() else {
-        return
-      }
-      let command = cURLCommand(from: request)
-      os_log(.debug, log: AILog.logObject, """
-      \(AILog.service) Creating request with the equivalent cURL command:
-      ----- cURL command -----
-      \(command, privacy: .private)
-      ------------------------
-      """)
-    }
-  #endif // DEBUG
 }

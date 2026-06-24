@@ -22,12 +22,8 @@ import FirebaseAppCheckInterop
 extension AppCheckInterop {
   /// Fetch the appcheck token.
   ///
-  /// - Parameters:
-  ///   - limitedUse: Should the token be a limited-use token, or a standard token.
-  ///   - domain: A string dictating where this method is being called from. Used in any thrown
-  ///     errors, to avoid hard-to-parse traces.
-  func fetchAppCheckToken(limitedUse: Bool,
-                          domain: String) async throws -> FIRAppCheckTokenResultInterop {
+  /// - Parameter limitedUse: Should the token be a limited-use token, or a standard token.
+  func fetchAppCheckToken(limitedUse: Bool) async throws -> FIRAppCheckTokenResultInterop {
     if limitedUse {
       if let token = await getLimitedUseTokenAsync() {
         return token
@@ -40,7 +36,7 @@ extension AppCheckInterop {
         fatalError(errorMessage)
       #else
         throw NSError(
-          domain: "\(Constants.baseErrorDomain).\(domain)",
+          domain: "\(Constants.baseErrorDomain).AppCheck",
           code: AILog.MessageCode.appCheckTokenFetchFailed.rawValue,
           userInfo: [NSLocalizedDescriptionKey: errorMessage]
         )

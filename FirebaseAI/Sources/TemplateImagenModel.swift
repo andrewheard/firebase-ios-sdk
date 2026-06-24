@@ -23,10 +23,12 @@ import Foundation
 public final class TemplateImagenModel: Sendable {
   let generativeAIService: GenerativeAIService
   let apiConfig: APIConfig
+  let projectID: String
 
-  init(generativeAIService: GenerativeAIService, apiConfig: APIConfig) {
+  init(generativeAIService: GenerativeAIService, apiConfig: APIConfig, projectID: String) {
     self.generativeAIService = generativeAIService
     self.apiConfig = apiConfig
+    self.projectID = projectID
   }
 
   /// Generates images from a prompt template and variables.
@@ -43,7 +45,6 @@ public final class TemplateImagenModel: Sendable {
                              options: RequestOptions = RequestOptions()) async throws
     -> ImagenGenerationResponse<ImagenInlineImage> {
     let templateInputs = try inputs.mapValues { try TemplateInput(value: $0) }
-    let projectID = generativeAIService.firebaseInfo.projectID
     let request = TemplateImagenGenerationRequest<ImagenInlineImage>(
       template: templateID,
       inputs: templateInputs,

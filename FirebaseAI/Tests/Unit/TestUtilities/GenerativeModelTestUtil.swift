@@ -59,7 +59,7 @@ enum GenerativeModelTestUtil {
         let apiClientTags = try XCTUnwrap(request.value(forHTTPHeaderField: "x-goog-api-client"))
           .components(separatedBy: " ")
         XCTAssert(apiClientTags.contains(GenerativeAIService.languageTag))
-        XCTAssert(apiClientTags.contains(GenerativeAIService.firebaseVersionTag))
+        XCTAssert(apiClientTags.contains(FirebaseRequestMiddleware.firebaseVersionTag))
         XCTAssertEqual(request.value(forHTTPHeaderField: "X-Firebase-AppCheck"), appCheckToken)
 
         let firebaseAppID = request.value(forHTTPHeaderField: "X-Firebase-AppId")

@@ -22,10 +22,12 @@ import Foundation
 public final class TemplateGenerativeModel: Sendable {
   let generativeAIService: GenerativeAIService
   let apiConfig: APIConfig
+  let projectID: String
 
-  init(generativeAIService: GenerativeAIService, apiConfig: APIConfig) {
+  init(generativeAIService: GenerativeAIService, apiConfig: APIConfig, projectID: String) {
     self.generativeAIService = generativeAIService
     self.apiConfig = apiConfig
+    self.projectID = projectID
   }
 
   /// Generates content from a prompt template and inputs.
@@ -68,7 +70,7 @@ public final class TemplateGenerativeModel: Sendable {
       template: template,
       inputs: inputs,
       history: history,
-      projectID: generativeAIService.firebaseInfo.projectID,
+      projectID: projectID,
       stream: false,
       apiConfig: apiConfig,
       options: options
@@ -98,7 +100,7 @@ public final class TemplateGenerativeModel: Sendable {
       template: templateID,
       inputs: templateInputs,
       history: [],
-      projectID: generativeAIService.firebaseInfo.projectID,
+      projectID: projectID,
       stream: true,
       apiConfig: apiConfig,
       options: options
@@ -114,7 +116,7 @@ public final class TemplateGenerativeModel: Sendable {
       template: template,
       inputs: inputs,
       history: history,
-      projectID: generativeAIService.firebaseInfo.projectID,
+      projectID: projectID,
       stream: true,
       apiConfig: apiConfig,
       options: options

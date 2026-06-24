@@ -31,7 +31,11 @@ final class TemplateImagenModelTests: XCTestCase {
       urlSession: urlSession
     )
     let apiConfig = APIConfig(service: .googleAI(endpoint: .firebaseProxyProd), version: .v1beta)
-    model = TemplateImagenModel(generativeAIService: generativeAIService, apiConfig: apiConfig)
+    model = TemplateImagenModel(
+      generativeAIService: generativeAIService,
+      apiConfig: apiConfig,
+      projectID: firebaseInfo.projectID
+    )
   }
 
   func testGenerateImages() async throws {

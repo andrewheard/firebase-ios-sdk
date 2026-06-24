@@ -32,7 +32,11 @@ final class TemplateChatSessionTests: XCTestCase {
       urlSession: urlSession
     )
     let apiConfig = APIConfig(service: .googleAI(endpoint: .firebaseProxyProd), version: .v1beta)
-    model = TemplateGenerativeModel(generativeAIService: generativeAIService, apiConfig: apiConfig)
+    model = TemplateGenerativeModel(
+      generativeAIService: generativeAIService,
+      apiConfig: apiConfig,
+      projectID: firebaseInfo.projectID
+    )
   }
 
   func testSendMessage() async throws {
